@@ -13,8 +13,15 @@
  */
 class RedditScout {
   constructor() {
-    // TODO: Initialize your data structures (targeting config, results cache, etc.)
-    // Hint: You'll need headers for Reddit requests (User-Agent + Accept)
+    this.targeting = {
+      subreddits: [],
+      keywords: [],
+      filters: {},
+    };
+    this.headers = {
+      'User-Agent': 'RedditScout/1.0 (+https://nextdev.ai)',
+      Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+    };
   }
 
   /**
@@ -27,7 +34,20 @@ class RedditScout {
    * @throws {Error} If config is invalid (e.g., empty subreddits array)
    */
   setTargeting(config) {
-    throw new Error('Not implemented: setTargeting');
+    const safeConfig = config || {};
+    const subreddits = Array.isArray(safeConfig.subreddits) ? safeConfig.subreddits : [];
+    const keywords = Array.isArray(safeConfig.keywords) ? safeConfig.keywords : [];
+    const filters = safeConfig.filters && typeof safeConfig.filters === 'object' ? safeConfig.filters : {};
+
+    if (subreddits.length === 0) {
+      throw new Error('setTargeting requires at least one subreddit');
+    }
+
+    this.targeting = {
+      subreddits,
+      keywords,
+      filters,
+    };
   }
 
   /**
@@ -41,7 +61,27 @@ class RedditScout {
    *   title, score, author, num_comments, created_utc, permalink, subreddit, selftext
    */
   async fetchSubredditPosts(subreddit, options = {}) {
-    throw new Error('Not implemented: fetchSubredditPosts');
+    const sort = ['hot', 'new', 'top'].includes(options.sort) ? options.sort : 'hot';
+    const limit = Number.isInteger(options.limit) && options.limit > 0 ? options.limit : 25;
+    const safeSubreddit = String(subreddit || '').trim();
+
+    if (!safeSubreddit) {
+      return [];
+    }
+
+    const url = `https://www.reddit.com/r/${encodeURIComponent(safeSubreddit)}/${sort}.json?limit=${limit}`;
+
+    try {
+      const response = await fetch(url, { headers: this.headers });
+      if (!response.ok) {
+        return [];
+      }
+
+      const payload = await response.json();
+      return this.normalizePosts(payload);
+    } catch (error) {
+      return [];
+    }
   }
 
   /**
@@ -55,7 +95,34 @@ class RedditScout {
    * @returns {Promise<Object[]>} Array of post objects (same shape as fetchSubredditPosts)
    */
   async searchPosts(query, options = {}) {
-    throw new Error('Not implemented: searchPosts');
+    const sort = ['relevance', 'hot', 'top', 'new'].includes(options.sort) ? options.sort : 'relevance';
+    const time = ['hour', 'day', 'week', 'month', 'year', 'all'].includes(options.time) ? options.time : 'week';
+    const limit = Number.isInteger(options.limit) && options.limit > 0 ? options.limit : 25;
+    const safeQuery = String(query || '').trim();
+
+    if (!safeQuery) {
+      return [];
+    }
+
+    const params = new URLSearchParams({
+      q: safeQuery,
+      sort,
+      t: time,
+      limit: String(limit),
+    });
+    const url = `https://www.reddit.com/search.json?${params.toString()}`;
+
+    try {
+      const response = await fetch(url, { headers: this.headers });
+      if (!response.ok) {
+        return [];
+      }
+
+      const payload = await response.json();
+      return this.normalizePosts(payload);
+    } catch (error) {
+      return [];
+    }
   }
 
   /**
@@ -68,7 +135,35 @@ class RedditScout {
    * @returns {number} Relevance score from 0 to 100
    */
   scorePost(post) {
-    throw new Error('Not implemented: scorePost');
+    if (!post || typeof post !== 'object') return 0;
+
+    const score = Number(post.score) || 0;
+    const comments = Number(post.num_comments) || 0;
+    const createdUtc = Number(post.created_utc) || 0;
+    const title = String(post.title || '').toLowerCase();
+    const body = String(post.selftext || '').toLowerCase();
+    const subreddit = String(post.subreddit || '').toLowerCase();
+    const text = `${title} ${body}`;
+
+    const engagement = Math.min(50, Math.log10(Math.max(score, 0) + 1) * 12 + Math.log10(Math.max(comments, 0) + 1) * 10);
+
+    const nowUtc = Math.floor(Date.now() / 1000);
+    const ageHours = createdUtc > 0 ? (nowUtc - createdUtc) / 3600 : 9999;
+    let recency = 0;
+    if (ageHours <= 24) recency = 20;
+    else if (ageHours <= 24 * 7) recency = 14;
+    else if (ageHours <= 24 * 30) recency = 8;
+    else recency = 3;
+
+    const highIntentTerms = ['seo', 'blog', 'blogging', 'content marketing', 'keyword', 'organic traffic', 'ai writing', 'ai blog'];
+    const keywordHits = highIntentTerms.reduce((count, term) => (text.includes(term) ? count + 1 : count), 0);
+    const keywordRelevance = Math.min(20, keywordHits * 4);
+
+    const fitSubreddits = ['seo', 'blogging', 'content_marketing', 'entrepreneur', 'startups', 'smallbusiness', 'marketing', 'juststart'];
+    const subredditFit = fitSubreddits.includes(subreddit) ? 10 : 5;
+
+    const total = engagement + recency + keywordRelevance + subredditFit;
+    return Math.max(0, Math.min(100, Math.round(total)));
   }
 
   /**
@@ -90,7 +185,58 @@ class RedditScout {
    *   }
    */
   async generateReport() {
-    throw new Error('Not implemented: generateReport');
+    const { subreddits, keywords } = this.targeting;
+
+    const subredditPromises = subreddits.map((subreddit) => this.fetchSubredditPosts(subreddit, { sort: 'hot', limit: 25 }));
+    const keywordPromises = keywords.map((keyword) => this.searchPosts(keyword, { sort: 'relevance', time: 'week', limit: 25 }));
+
+    const [subredditResults, keywordResults] = await Promise.all([
+      Promise.all(subredditPromises),
+      Promise.all(keywordPromises),
+    ]);
+
+    const allPosts = [...subredditResults.flat(), ...keywordResults.flat()];
+
+    const dedupedMap = new Map();
+    for (const post of allPosts) {
+      const key = post.permalink || `${post.subreddit}:${post.title}`;
+      if (!dedupedMap.has(key)) {
+        dedupedMap.set(key, post);
+      }
+    }
+
+    const scoredPosts = Array.from(dedupedMap.values())
+      .map((post) => ({
+        ...post,
+        relevanceScore: this.scorePost(post),
+      }))
+      .sort((a, b) => b.relevanceScore - a.relevanceScore);
+
+    return {
+      subreddits: [...subreddits],
+      keywords: [...keywords],
+      posts: scoredPosts,
+      totalPosts: scoredPosts.length,
+      generatedAt: new Date().toISOString(),
+    };
+  }
+
+  normalizePosts(payload) {
+    const children = payload && payload.data && Array.isArray(payload.data.children) ? payload.data.children : [];
+
+    return children
+      .map((item) => item && item.data)
+      .filter(Boolean)
+      .map((data) => ({
+        title: data.title || '',
+        score: Number(data.score) || 0,
+        author: data.author || '',
+        num_comments: Number(data.num_comments) || 0,
+        created_utc: Number(data.created_utc) || 0,
+        permalink: data.permalink || '',
+        subreddit: data.subreddit || '',
+        selftext: data.selftext || '',
+      }));
   }
 }
 
