@@ -6,11 +6,6 @@ Build a **subreddit targeting scout** — a tool that identifies the best subred
 
 **Scenario:** You're building a Reddit GTM engine for NEXTSEO, an AI-powered blogging platform that automatically creates and publishes SEO-optimized content on your domain. Your first task is to build the targeting layer that discovers where to engage on Reddit.
 
-## Time
-
-You have **30 minutes**.
-
-Recommended split: ~5 min reading + planning, ~25 min implementation.
 
 ## Requirements
 
